@@ -58,6 +58,10 @@ var Sidebar = /** @class */ (function (_super) {
     function Sidebar(options, element) {
         var _this = _super.call(this, options, element) || this;
         _this.documentClickContext = _this.documentclickHandler.bind(_this);
+        //fix for memory leak
+        _this.timeoutId = null;
+        _this._isDestroyed = false;
+        _this._removedObserver = null;
         return _this;
     }
     Sidebar.prototype.preRender = function () {
@@ -89,6 +93,37 @@ var Sidebar = /** @class */ (function (_super) {
         if (Browser.isDevice) {
             this.windowWidth = window.innerWidth;
         }
+        // start observing DOM removal so we can auto-cleanup if consumer forgets
+        this.observeRemoval();
+    };
+
+    Sidebar.prototype.observeRemoval = function () {
+        var _this = this;
+        if (this._removedObserver || !this.element) {
+            return;
+        }
+        try {
+            var element_1 = this.element;
+            this._removedObserver = new MutationObserver(function (mutations) {
+                for (var _i = 0, mutations_1 = mutations; _i < mutations_1.length; _i++) {
+                    var m = mutations_1[_i];
+                    for (var i = 0; i < m.removedNodes.length; i++) {
+                        var node = m.removedNodes[i];
+                        if (node === element_1 || (node.nodeType === 1 && node.contains && node.contains(element_1))) {
+                            // call destroy asynchronously to avoid reentrancy problems during mutation processing
+                            setTimeout(function () { return _this.destroy(); }, 0);
+                            return;
+                        }
+                    }
+                }
+            });
+            // observe from document body to catch removals anywhere in the DOM
+            this._removedObserver.observe(document.body, { childList: true, subtree: true });
+        }
+        catch (e) {
+            // If MutationObserver is not available or allowed, skip auto cleanup quietly
+            this._removedObserver = null;
+        }
     };
     Sidebar.prototype.setEnableRTL = function () {
         (this.enableRtl ? addClass : removeClass)([this.element], RTL);
@@ -118,12 +153,12 @@ var Sidebar = /** @class */ (function (_super) {
     };
     Sidebar.prototype.setCloseOnDocumentClick = function () {
         if (this.closeOnDocumentClick) {
-            document.addEventListener('mousedown', this.documentClickContext);
-            document.addEventListener('touchstart', this.documentClickContext);
+            //fix for memory leak
+            EventHandler.add(document, 'mousedown touchstart', this.documentClickContext);
         }
         else {
-            document.removeEventListener('mousedown', this.documentClickContext);
-            document.removeEventListener('touchstart', this.documentClickContext);
+            //fix for memory leak
+            EventHandler.remove(document, 'mousedown touchstart', this.documentClickContext);
         }
     };
     Sidebar.prototype.setWidth = function () {
@@ -251,7 +286,11 @@ var Sidebar = /** @class */ (function (_super) {
                 }
                 _this.setProperties({ isOpen: false }, true);
                 if (_this.enableDock) {
-                    setTimeout(function () { return _this.setTimeOut(); }, 50);
+                    //fix for memory leak
+                    if (_this.timeoutId) {
+                        clearTimeout(_this.timeoutId);
+                    }
+                    _this.timeoutId = setTimeout(function () { return _this.setTimeOut(); }, 50);
                 }
                 EventHandler.add(_this.element, 'transitionend', _this.transitionEnd, _this);
             }
@@ -467,12 +506,18 @@ var Sidebar = /** @class */ (function (_super) {
     };
     Sidebar.prototype.unWireEvents = function () {
         EventHandler.remove(window, 'resize', this.resize);
-        EventHandler.remove(document, 'mousedown touchstart', this.documentclickHandler);
+        
+        // remove the bound document click context (not the raw handler) to fully detach listener
+        EventHandler.remove(document, 'mousedown touchstart', this.documentClickContext);
+        // fix for memory leak
+        EventHandler.remove(this.element, 'transitionend', this.transitionEnd);
         if (this.mainContentEle) {
             this.mainContentEle.destroy();
+            this.mainContentEle = null;
         }
         if (this.sidebarEle) {
             this.sidebarEle.destroy();
+            this.sidebarEle = null;
         }
     };
     /**
@@ -664,7 +709,21 @@ var Sidebar = /** @class */ (function (_super) {
             sibling.style.margin = '';
             sibling.style.transform = '';
         }
+        //fix for memory leak
+        if (this.timeoutId) {
+            clearTimeout(this.timeoutId);
+            this.timeoutId = null;
+        }
         this.unWireEvents();
+        //fix for memory leak
+        this.element = null;
+        this.targetEle = null;
+        this.sidebarEleCopy = null;
+        this.defaultBackdropDiv = null;
+        this.modal = null;
+        this.mainContentEle = null;
+        this.sidebarEle = null;
+        this.documentClickContext = null;
     };
     __decorate([
         Property('auto')
